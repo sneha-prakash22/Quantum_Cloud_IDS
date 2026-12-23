@@ -19,12 +19,12 @@ Required dataset and evaluation assets:
     results/extra_trees_78_features_confusion_matrix.csv
     results/mininet_validation/
 """
-
 from pathlib import Path
 import json
 import warnings
 import hashlib
 import urllib.request
+import tempfile
 
 import joblib
 import numpy as np
@@ -402,20 +402,17 @@ def calculate_sha256(file_path):
     return sha256.hexdigest()
 
 
+@st.cache_resource(show_spinner="Downloading and verifying trained model…")
 def ensure_model_available():
     MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
 
-    # Check whether a valid model already exists
     if MODEL_PATH.exists():
         existing_hash = calculate_sha256(MODEL_PATH)
 
         if existing_hash.lower() == MODEL_SHA256.lower():
-            return MODEL_PATH
+            return str(MODEL_PATH)
 
-    # Download the model from GitHub
-    temporary_path = MODEL_PATH.with_suffix(
-        MODEL_PATH.suffix + ".part"
-    )
+    temporary_path = None
 
     try:
         request = urllib.request.Request(
@@ -425,8 +422,16 @@ def ensure_model_available():
 
         sha256 = hashlib.sha256()
 
-        with urllib.request.urlopen(request, timeout=120) as response:
-            with open(temporary_path, "wb") as output:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=MODEL_PATH.parent,
+            suffix=".part",
+            delete=False
+        ) as output:
+
+            temporary_path = Path(output.name)
+
+            with urllib.request.urlopen(request, timeout=300) as response:
                 while True:
                     chunk = response.read(1024 * 1024)
 
@@ -436,29 +441,28 @@ def ensure_model_available():
                     output.write(chunk)
                     sha256.update(chunk)
 
-        # Verify downloaded model
-        downloaded_hash = sha256.hexdigest()
-
-        if downloaded_hash.lower() != MODEL_SHA256.lower():
+        if sha256.hexdigest().lower() != MODEL_SHA256.lower():
             raise ValueError("Model SHA-256 verification failed!")
 
-        # Save verified model
         temporary_path.replace(MODEL_PATH)
 
-        return MODEL_PATH
+        return str(MODEL_PATH)
 
     except Exception:
-        if temporary_path.exists():
+        if temporary_path is not None and temporary_path.exists():
             temporary_path.unlink()
 
         raise
 
+
+@st.cache_resource(show_spinner="Loading trained model…")
 def load_model(path_string: str):
     path = Path(path_string)
+
     if not path.exists():
         return None
-    return joblib.load(path)
 
+    return joblib.load(path)
 
 @st.cache_data(show_spinner=False)
 def load_json(path_string: str):
